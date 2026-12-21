@@ -10,47 +10,39 @@ final class YandexMapDataService
 {
     public function getLocationData(mixed $value, string $column): ?array
     {
-        if (! $value) {
-            return null;
-        }
         if ($value instanceof Model) {
-            $data = $value->{$column};
-            $data = is_string($data) ? json_decode($data, true) : $data;
-            if ((! $data || ! isset($data['lat'])) && isset($value->latitude, $value->longitude)) {
-                $data = $data ?? [];
-                $data['lat'] = (float) $value->latitude;
-                $data['lng'] = (float) $value->longitude;
-                $data['coordinates'] = [(float) $value->latitude, (float) $value->longitude];
-            }
-            return $data ?: null;
-        }
-        if (is_array($value)) {
-            if (isset($value['location'])) {
-                $data = $value['location'];
-                return is_string($data) ? json_decode($data, true) : (is_array($data) ? $data : null);
-            }
-            return $value;
+            $value = $value->getAttribute($column);
+        } elseif (is_array($value) && array_key_exists($column, $value) && ! isset($value['lat'],$value['lng']) && ! isset($value['coordinates'])) {
+            $value = $value[$column];
         }
         if (is_string($value)) {
-            return json_decode($value, true);
+            $value = json_decode($value, true);
         }
 
-        return null;
+        return is_array($value) ? $value : null;
     }
 
-    public function getCoordinatesFromData(?array $data): ?array
+    /** @return array{float,float}|null */
+    public function pair(mixed $pair, bool $inverted = false): ?array
     {
-        if (! $data) {
+        if (! is_array($pair) || ! array_is_list($pair) || count($pair) !== 2) {
             return null;
         }
-        if (isset($data['lat'], $data['lng'])) {
-            return [(float) $data['lat'], (float) $data['lng']];
-        }
-        if (isset($data['coordinates']) && is_array($data['coordinates']) && count($data['coordinates']) >= 2) {
-            return [(float) $data['coordinates'][0], (float) $data['coordinates'][1]];
+        [$lat,$lng] = $inverted ? array_reverse($pair) : $pair;
+        if (! is_numeric($lat) || ! is_numeric($lng) || ! is_finite((float) $lat) || ! is_finite((float) $lng) || abs((float) $lat) > 90 || abs((float) $lng) > 180) {
+            return null;
         }
 
-        return null;
+        return [(float) $lat, (float) $lng];
+    }
+
+    public function getCoordinatesFromData(?array $data, bool $inverted = false): ?array
+    {
+        if (isset($data['lat']) || isset($data['lng'])) {
+            return $this->pair([$data['lat'] ?? null, $data['lng'] ?? null], $inverted);
+        }
+
+        return $this->pair($data['coordinates'] ?? null, $inverted);
     }
 
     public function getBalloonDataFromStorage(?array $data, ?Model $item, array $balloonContentFields): array
@@ -61,7 +53,7 @@ final class YandexMapDataService
                 $balloonData = array_merge($balloonData, $data['balloon_data']);
             }
             foreach ($data as $key => $value) {
-                if (! in_array($key, ['lat', 'lng', 'coordinates', 'balloon_data', 'placemark_options', 'placemark_properties'], true)) {
+                if (! array_key_exists($key, $balloonData) && ! in_array($key, ['__editor', 'lat', 'lng', 'coordinates', 'balloon_data', 'placemark_options', 'placemark_properties'], true)) {
                     $balloonData[$key] = $value;
                 }
             }
@@ -80,52 +72,15 @@ final class YandexMapDataService
         return $balloonData;
     }
 
-    public function resolvePlacemarkOptionsForMap(array $options): array
+    public function display(mixed $value): string
     {
-        $href = $options['iconImageHref'] ?? null;
-        if (! empty($href)) {
-            $href = is_array($href) ? ($href[0] ?? $href['0'] ?? reset($href)) : $href;
+        if (is_array($value) && array_is_list($value) && ! array_filter($value, static fn (mixed $item): bool => ! is_scalar($item))) {
+            return implode(', ', $value);
         }
-        if (! empty($href)) {
-            if (! str_starts_with($href, 'http') && ! str_starts_with($href, '//') && ! str_starts_with($href, '/')) {
-                $href = \Illuminate\Support\Facades\Storage::url(ltrim($href, '/'));
-            }
-            $options['iconImageHref'] = $href;
-            $options['iconLayout'] = $options['iconLayout'] ?? 'default#image';
-            $options['iconImageSize'] = $options['iconImageSize'] ?? [40, 40];
-            $options['iconImageOffset'] = $options['iconImageOffset'] ?? [-20, -40];
-            unset($options['preset'], $options['iconColor']);
+        if (is_scalar($value) || $value === null) {
+            return (string) $value;
         }
 
-        return $options;
-    }
-
-    public function findInRequest(array $data, string $key): mixed
-    {
-        if (array_key_exists($key, $data)) {
-            return $data[$key];
-        }
-        foreach ($data as $value) {
-            if (is_array($value)) {
-                $found = $this->findInRequest($value, $key);
-                if ($found !== null) {
-                    return $found;
-                }
-            }
-        }
-
-        return null;
-    }
-
-    public function hasAnyDisplayData(array $balloonData, array $indexDisplayFields): bool
-    {
-        foreach ($indexDisplayFields as $key) {
-            $val = $balloonData[$key] ?? null;
-            if (! empty($val)) {
-                return true;
-            }
-        }
-
-        return ! empty($balloonData['title']) || ! empty($balloonData['name']) || ! empty($balloonData['address']);
+        return json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
 }

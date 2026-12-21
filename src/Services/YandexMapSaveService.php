@@ -4,102 +4,31 @@ declare(strict_types=1);
 
 namespace MoonShine\YandexMaps\Services;
 
-use Illuminate\Http\Request;
-use MoonShine\UI\Fields\Field;
+use Illuminate\Validation\ValidationException;
 
-/**
- * Builds location data structure from request.
- * File handling for placemark icons stays in YandexMap field (getFileFromPreparedField).
- */
 final class YandexMapSaveService
 {
-    public function __construct(
-        private readonly YandexMapDataService $dataService
-    ) {}
+    public function __construct(private readonly YandexMapDataService $data) {}
 
-    /**
-     * @param  array<string, string>  $resolvedPlacemarkOptions  Options already resolved by Field (including file uploads)
-     */
-    public function buildLocationFromRequest(
-        Request $request,
-        string $latitudeField,
-        string $longitudeField,
-        array $customBalloonFields,
-        array $balloonContentFields,
-        array $resolvedPlacemarkOptions,
-        array $placemarkProperties
-    ): ?array {
-        $latValue = $request->input($latitudeField)
-            ?? $request->input('latitude')
-            ?? $this->dataService->findInRequest($request->all(), $latitudeField);
-        $lngValue = $request->input($longitudeField)
-            ?? $request->input('longitude')
-            ?? $this->dataService->findInRequest($request->all(), $longitudeField);
-
-        if (! $latValue || ! $lngValue) {
-            return null;
-        }
-
-        $lat = (float) $latValue;
-        $lng = (float) $lngValue;
-        $locationData = [
-            'lat' => $lat,
-            'lng' => $lng,
-            'coordinates' => [$lat, $lng],
-        ];
-
-        $balloonData = $this->extractBalloonData($request, $customBalloonFields, $balloonContentFields);
-        if (! empty($balloonData)) {
-            $locationData['balloon_data'] = $balloonData;
-        }
-
-        if (! empty($resolvedPlacemarkOptions)) {
-            $locationData['placemark_options'] = $resolvedPlacemarkOptions;
-        }
-
-        $placemarkProps = $this->extractPlacemarkProperties($request, $placemarkProperties);
-        if (! empty($placemarkProps)) {
-            $locationData['placemark_properties'] = $placemarkProps;
-        }
-
-        return $locationData;
-    }
-
-    private function extractBalloonData(Request $request, array $customBalloonFields, array $balloonContentFields): array
+    public function location(array $input, string $latitude, string $longitude, string $path, bool $inverted): ?array
     {
-        $balloonData = [];
-        foreach ($customBalloonFields as $field) {
-            if ($field instanceof Field) {
-                $val = $request->input('balloon_' . $field->getColumn());
-                if ($val !== null) {
-                    $balloonData[$field->getColumn()] = $val;
-                }
+        if (array_key_exists($latitude, $input) || array_key_exists($longitude, $input)) {
+            $pair = [$input[$latitude] ?? null, $input[$longitude] ?? null];
+            if (array_key_exists($latitude, $input) && array_key_exists($longitude, $input) &&
+                in_array($pair[0], [null, ''], true) && in_array($pair[1], [null, ''], true)) {
+                return null;
             }
+        } else {
+            $pair = $input['coordinates'] ?? null;
         }
-        foreach ($balloonContentFields as $key => $field) {
-            if ($field instanceof Field) {
-                $val = $request->input($field->getColumn());
-                if ($val !== null) {
-                    $balloonData[$key] = $val;
-                }
-            }
+        $coordinates = $this->data->pair($pair);
+        if ($coordinates === null) {
+            throw ValidationException::withMessages([$path => 'Укажите широту от −90 до 90 и долготу от −180 до 180.']);
         }
-
-        return $balloonData;
-    }
-
-    private function extractPlacemarkProperties(Request $request, array $placemarkProperties): array
-    {
-        $props = [];
-        foreach ($placemarkProperties as $key => $property) {
-            if ($property instanceof Field) {
-                $val = $request->input('property_' . $property->getColumn());
-                if ($val !== null) {
-                    $props[$key] = $val;
-                }
-            }
+        if ($inverted) {
+            $coordinates = array_reverse($coordinates);
         }
 
-        return $props;
+        return ['lat' => $coordinates[0], 'lng' => $coordinates[1], 'coordinates' => $coordinates];
     }
 }

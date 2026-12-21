@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace MoonShine\YandexMaps\Fields;
 
 use Illuminate\Contracts\Support\Renderable;
-use Illuminate\Database\Eloquent\Model;
 use MoonShine\UI\Fields\Field;
 use MoonShine\YandexMaps\Services\YandexMapPolygonDataService;
+use MoonShine\YandexMaps\Traits\InteractsWithMapData;
 
 /**
  * Yandex Map field for drawable polygons (delivery zones, districts, etc).
@@ -15,11 +15,13 @@ use MoonShine\YandexMaps\Services\YandexMapPolygonDataService;
  */
 class YandexMapPolygon extends Field
 {
+    use InteractsWithMapData;
+
     protected string $view = 'moonshine-yandex-maps::fields.yandex-map-polygon';
 
     protected string $indexView = 'moonshine-yandex-maps::fields.yandex-map-polygon-index';
 
-    protected array $coordinates = [55.751574, 37.573856];
+    protected array $coordinates = [37.573856, 55.751574];
 
     protected int $zoom = 10;
 
@@ -57,188 +59,174 @@ class YandexMapPolygon extends Field
     {
         parent::__construct($label, $column);
         parent::hint('Рисуйте и редактируйте полигоны на карте. Для начала рисования нажмите "Начать рисование".');
-        $this->onApply(fn (mixed $item): mixed => $this->save($item instanceof Model ? $item : $item->getOriginal()));
     }
 
     public function coordinates(array $coordinates): static
     {
         $this->coordinates = $coordinates;
+
         return $this;
     }
 
     public function zoom(int $zoom): static
     {
         $this->zoom = $zoom;
+
         return $this;
     }
 
     public function mapHeight(string $height): static
     {
         $this->mapHeight = $height;
+
         return $this;
     }
 
     public function mapWidth(string $width): static
     {
         $this->mapWidth = $width;
+
         return $this;
     }
 
     public function editable(bool $editable = true): static
     {
         $this->editable = $editable;
+
         return $this;
     }
 
     public function showMiniMapOnIndex(bool $show = true): static
     {
         $this->showMiniMapOnIndex = $show;
+
         return $this;
     }
 
     public function miniMapHeight(string $height): static
     {
         $this->miniMapHeight = $height;
+
         return $this;
     }
 
     public function miniMapWidth(string $width): static
     {
         $this->miniMapWidth = $width;
+
         return $this;
     }
 
     public function allowMultiplePolygons(bool $allow = true): static
     {
         $this->allowMultiplePolygons = $allow;
+
         return $this;
     }
 
     public function allowEditExisting(bool $allow = true): static
     {
         $this->allowEditExisting = $allow;
+
         return $this;
     }
 
     public function allowImportExport(bool $allow = true): static
     {
         $this->allowImportExport = $allow;
+
         return $this;
     }
 
     public function defaultPolygonColor(string $color): static
     {
         $this->defaultPolygonColor = $color;
+
         return $this;
     }
 
     public function defaultPolygonOpacity(float $opacity): static
     {
         $this->defaultPolygonOpacity = $opacity;
+
         return $this;
     }
 
     public function defaultStrokeColor(string $color): static
     {
         $this->defaultStrokeColor = $color;
+
         return $this;
     }
 
     public function defaultStrokeWidth(float $width): static
     {
         $this->defaultStrokeWidth = $width;
+
         return $this;
     }
 
     public function polygonColors(array $colors): static
     {
         $this->polygonColors = $colors;
+
         return $this;
     }
 
     public function polygonDataTemplates(array $templates): static
     {
         $this->polygonDataTemplates = $templates;
+
         return $this;
     }
 
-    public function save(Model $item): Model
+    protected function resolveBeforeApply(mixed $data): mixed
     {
-        $request = request();
-        $column = $this->getColumn();
-        $all = $request->all();
-        $rawValue = $request->input($column)
-            ?? $this->polygonDataService()->findInRequest($all, $column)
-            ?? $this->polygonDataService()->reassembleChunks($all);
-
-        if ($rawValue === null || $rawValue === '' || $rawValue === 'null') {
-            $item->{$column} = null;
-            return $item;
+        if ($this->editable && $this->hasRequestValue() && ! $this->hasOnApply()) {
+            $this->submittedMap($this->getRequestValue(), $this->originalMap($data), $data);
         }
 
-        if (is_array($rawValue)) {
-            $item->{$column} = $rawValue;
-            return $item;
-        }
+        return $data;
+    }
 
-        if (is_string($rawValue)) {
-            $decoded = json_decode($rawValue, true);
-            $item->{$column} = (json_last_error() === JSON_ERROR_NONE) ? $decoded : null;
-        } else {
-            $item->{$column} = null;
-        }
-
-        return $item;
+    private function submittedMap(mixed $value, mixed $original, mixed $item): array
+    {
+        return $this->polygonDataService()->validate(
+            $value,
+            $this->polygonDataService()->getPolygonsFromValue($original, $this->getColumn()),
+            $this->getRequestNameDot(),
+            $this->allowMultiplePolygons,
+            $this->allowEditExisting,
+        );
     }
 
     protected function resolvePreview(): Renderable|string
     {
-        $value = $this->getValue();
-        $polygons = $this->polygonDataService()->getPolygonsFromValue($value, $this->getColumn());
-        $address = '';
-        $itemId = null;
-
-        if (is_array($value) && isset($value[$this->getColumn()])) {
-            $polygons = $this->polygonDataService()->getPolygonsFromValue($value[$this->getColumn()], $this->getColumn());
-            $address = $value['address'] ?? '';
-            $itemId = $value['id'] ?? null;
-        } elseif ($value instanceof Model) {
-            $address = $value->address ?? '';
-            $itemId = $value->id;
-        }
-
-        if ($this->showMiniMapOnIndex) {
-            return view($this->indexView, [
-                'polygons' => $polygons,
-                'address' => $address,
-                'label' => $this->getLabel(),
-                'editable' => $this->editable,
-                'showMiniMap' => $this->showMiniMapOnIndex,
-                'miniMapHeight' => $this->miniMapHeight,
-                'miniMapWidth' => $this->miniMapWidth,
-                'itemId' => $itemId,
-                'coordinates' => $this->coordinates,
-                'zoom' => $this->zoom,
-                'apiKey' => $this->getApiKey(),
-                'allowMultiplePolygons' => $this->allowMultiplePolygons,
-                'polygonColors' => $this->polygonColors,
-            ])->render();
-        }
-
-        if (empty($polygons)) {
-            return '<span class="text-gray-400 text-sm">Не указано</span>';
-        }
-
-        $polygonCount = count($polygons);
-        $totalPoints = 0;
-        foreach ($polygons as $polygon) {
-            $totalPoints += count($polygon['coordinates'][0] ?? []);
-        }
+        $figures = $this->polygonDataService()->getPolygonsFromValue($this->getValue(), $this->getColumn());
 
         return view($this->indexView, [
-            'polygons' => $polygons,
-            'polygonColors' => $this->polygonColors,
+            'figures' => $figures,
+            'options' => $this->showMiniMapOnIndex && $figures ? [
+                'key' => $this->getApiKey(),
+                'zoom' => $this->zoom,
+                'center' => $this->coordinates,
+                'figures' => $figures,
+                'editable' => false,
+                'defaults' => $this->defaultStyle(),
+            ] : null,
+            'mapHeight' => $this->miniMapHeight,
+            'mapWidth' => $this->miniMapWidth,
         ])->render();
+    }
+
+    private function defaultStyle(): array
+    {
+        return [
+            'fillColor' => $this->defaultPolygonColor,
+            'fillOpacity' => $this->defaultPolygonOpacity,
+            'strokeColor' => $this->defaultStrokeColor,
+            'strokeWidth' => $this->defaultStrokeWidth,
+        ];
     }
 
     protected function viewData(): array
@@ -248,31 +236,28 @@ class YandexMapPolygon extends Field
 
         return [
             ...parent::viewData(),
-            'column' => $this->getColumn(),
-            'fieldName' => $this->getNameAttribute(),
-            'coordinates' => $this->coordinates,
-            'zoom' => $this->zoom,
+            'options' => [
+                'key' => $this->getApiKey(),
+                'zoom' => $this->zoom,
+                'center' => $this->coordinates,
+                'editable' => $this->editable,
+                'multiple' => $this->allowMultiplePolygons,
+                'editExisting' => $this->allowEditExisting,
+                'exchange' => $this->allowImportExport,
+                'templates' => array_values($this->polygonDataTemplates),
+                'defaults' => $this->defaultStyle(),
+            ],
+            ...$this->mapInputData(),
             'mapHeight' => $this->mapHeight,
             'mapWidth' => $this->mapWidth,
             'editable' => $this->editable,
-            'apiKey' => $this->getApiKey(),
-            'polygons' => $polygons,
-            'hint' => $this->getHint(),
-            'allowMultiplePolygons' => $this->allowMultiplePolygons,
-            'allowEditExisting' => $this->allowEditExisting,
+            'geometry' => is_string($value) && filled($value) && ! $polygons
+                ? $value
+                : json_encode($polygons, JSON_THROW_ON_ERROR),
             'allowImportExport' => $this->allowImportExport,
-            'defaultPolygonColor' => $this->defaultPolygonColor,
-            'defaultPolygonOpacity' => $this->defaultPolygonOpacity,
-            'defaultStrokeColor' => $this->defaultStrokeColor,
-            'defaultStrokeWidth' => $this->defaultStrokeWidth,
             'polygonColors' => $this->polygonColors,
             'polygonDataTemplates' => $this->polygonDataTemplates,
         ];
-    }
-
-    protected function getApiKey(): string
-    {
-        return config('moonshine_yandex_maps.api_key', config('services.yandex.maps_api_key', ''));
     }
 
     protected function polygonDataService(): YandexMapPolygonDataService

@@ -6,11 +6,13 @@ namespace MoonShine\YandexMaps\Fields;
 
 use Illuminate\Contracts\Support\Renderable;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Http\UploadedFile;
 use MoonShine\UI\Fields\Field;
 use MoonShine\UI\Fields\File;
+use MoonShine\UI\Fields\Json;
+use MoonShine\YandexMaps\Services\MapUploads;
 use MoonShine\YandexMaps\Services\YandexMapDataService;
 use MoonShine\YandexMaps\Services\YandexMapSaveService;
+use MoonShine\YandexMaps\Traits\InteractsWithMapData;
 
 /**
  * Yandex Map field for point coordinates and placemarks.
@@ -18,6 +20,8 @@ use MoonShine\YandexMaps\Services\YandexMapSaveService;
  */
 class YandexMap extends Field
 {
+    use InteractsWithMapData;
+
     protected string $view = 'moonshine-yandex-maps::fields.yandex-map';
 
     protected string $indexView = 'moonshine-yandex-maps::fields.yandex-map-index';
@@ -60,306 +64,422 @@ class YandexMap extends Field
     {
         parent::__construct($label, $column);
         parent::hint('Кликните на карте для установки метки местоположения');
-        $this->onApply(fn (mixed $item): mixed => $this->save($item instanceof Model ? $item : $item->getOriginal()));
     }
 
     public function coordinates(array $coordinates): static
     {
         $this->coordinates = $coordinates;
+
         return $this;
     }
 
     public function zoom(int $zoom): static
     {
         $this->zoom = $zoom;
+
         return $this;
     }
 
     public function mapHeight(string $height): static
     {
         $this->mapHeight = $height;
+
         return $this;
     }
 
     public function mapWidth(string $width): static
     {
         $this->mapWidth = $width;
+
         return $this;
     }
 
     public function editable(bool $editable = true): static
     {
         $this->editable = $editable;
+
         return $this;
     }
 
     public function latitudeField(string $field): static
     {
         $this->latitudeField = $field;
+
         return $this;
     }
 
     public function longitudeField(string $field): static
     {
         $this->longitudeField = $field;
+
         return $this;
     }
 
     public function showCoordinates(bool $show = true): static
     {
         $this->showCoordinates = $show;
+
         return $this;
     }
 
     public function showMiniMapOnIndex(bool $show = true): static
     {
         $this->showMiniMapOnIndex = $show;
+
         return $this;
     }
 
     public function miniMapHeight(string $height): static
     {
         $this->miniMapHeight = $height;
+
         return $this;
     }
 
     public function miniMapWidth(string $width): static
     {
         $this->miniMapWidth = $width;
+
         return $this;
     }
 
     public function balloonContent(array $contentFields): static
     {
         $this->balloonContentFields = $contentFields;
+
         return $this;
     }
 
     public function placemarkProperties(array $properties): static
     {
         $this->placemarkProperties = $properties;
+
         return $this;
     }
 
     public function placemarkOptions(array $options): static
     {
         $this->placemarkOptions = $options;
+
         return $this;
     }
 
     public function customBalloonFields(array $fields): static
     {
         $this->customBalloonFields = $fields;
+
         return $this;
     }
 
     public function indexDisplayFields(array $fields): static
     {
         $this->indexDisplayFields = $fields;
+
         return $this;
     }
 
     public function indexShowAddressCopy(bool $show = true): static
     {
         $this->indexShowAddressCopy = $show;
+
         return $this;
+    }
+
+    private bool $inverted = false;
+
+    private bool $mirror = true;
+
+    public function legacyInvertedCoordinates(bool $enabled = true): static
+    {
+        $this->inverted = $enabled;
+
+        return $this;
+    }
+
+    public function mirrorCoordinates(bool $enabled = true): static
+    {
+        $this->mirror = $enabled;
+
+        return $this;
+    }
+
+    private function displayPair(?array $data, ?Model $model): ?array
+    {
+        if ($this->mirror && $model && ! isset($data['lat']) && ! isset($data['lng']) && ! isset($data['coordinates'])) {
+            return $this->dataService()->pair([$model->latitude ?? null, $model->longitude ?? null], $this->inverted);
+        }
+
+        return $this->dataService()->getCoordinatesFromData($data, $this->inverted);
+    }
+
+    private function groups(): array
+    {
+        $balloon = $this->balloonContentFields;
+        foreach ($this->customBalloonFields as $field) {
+            if ($field instanceof Field) {
+                $balloon[$field->getColumn()] = $field;
+            }
+        }
+
+        return [
+            'balloon_data' => $balloon,
+            'placemark_properties' => $this->placemarkProperties,
+            'placemark_options' => $this->placemarkOptions,
+        ];
     }
 
     public function getFormData(): array
     {
-        $data = [];
-        $value = $this->getValue();
-        $item = $value instanceof Model ? $value : ($this->getData()?->getOriginal());
-        $locationData = $this->dataService()->getLocationData($value, $this->getColumn());
-        $balloonData = $this->dataService()->getBalloonDataFromStorage($locationData, $item, $this->balloonContentFields);
-        $coordinates = $this->dataService()->getCoordinatesFromData($locationData);
-
-        $data['lat'] = $coordinates[0] ?? null;
-        $data['lng'] = $coordinates[1] ?? null;
-
-        foreach ($this->customBalloonFields as $field) {
-            if ($field instanceof Field) {
-                $data[$field->getColumn()] = $balloonData[$field->getColumn()] ?? null;
-            }
-        }
+        $preview = $this->getPreviewData();
+        $data = ['lat' => $preview['lat'], 'lng' => $preview['lng']];
         foreach ($this->balloonContentFields as $key => $field) {
             if ($field instanceof Field) {
-                $data[$field->getColumn()] = $balloonData[$key] ?? null;
-            }
-        }
-        if (isset($locationData['placemark_options'])) {
-            foreach ($locationData['placemark_options'] as $key => $val) {
-                $data[$key] = $val;
+                $data[$field->getColumn()] = $preview['balloonData'][$key] ?? null;
             }
         }
 
-        return $data;
+        return $data + $preview['balloonData'] + $preview['placemarkOptions'] + $preview['placemarkProperties'];
     }
 
     public function getPreviewData(): array
     {
         $value = $this->getValue();
-        $item = $value instanceof Model ? $value : ($this->getData()?->getOriginal());
-        $locationData = $this->dataService()->getLocationData($value, $this->getColumn());
-        $balloonData = $this->dataService()->getBalloonDataFromStorage($locationData, $item, $this->balloonContentFields);
-        $coordinates = $this->dataService()->getCoordinatesFromData($locationData);
-
-        $placemarkOpts = $locationData['placemark_options'] ?? [];
-        foreach ($this->placemarkOptions as $key => $val) {
-            if (is_string($val) && ! isset($placemarkOpts[$key])) {
-                $placemarkOpts[$key] = $val;
-            }
-        }
-        $placemarkProps = $locationData['placemark_properties'] ?? [];
-        foreach ($this->placemarkProperties as $key => $val) {
-            if (is_string($val) && ! isset($placemarkProps[$key])) {
-                $placemarkProps[$key] = $val;
+        $model = $value instanceof Model ? $value : $this->mapModel();
+        $data = $this->dataService()->getLocationData($value, $this->getColumn()) ?? [];
+        $fromForm = $this->isOldValue() || isset($data['__editor']);
+        $pair = $fromForm
+            ? $this->dataService()->pair([$data[$this->latitudeField] ?? null, $data[$this->longitudeField] ?? null])
+            : $this->displayPair($data, $model);
+        $groups = [
+            'balloon_data' => $this->dataService()->getBalloonDataFromStorage($data, $model, $this->balloonContentFields),
+            'placemark_properties' => (array) ($data['placemark_properties'] ?? []),
+            'placemark_options' => (array) ($data['placemark_options'] ?? []),
+        ];
+        foreach ($this->groups() as $group => $definitions) {
+            foreach ($definitions as $key => $option) {
+                if ($option instanceof Field) {
+                    $column = $option->getColumn();
+                    if ($fromForm && $option instanceof File) {
+                        $remaining = $groups[$group]['hidden_'.$column] ?? null;
+                        unset($groups[$group][$column]);
+                        $groups[$group][$key] = $remaining;
+                    } elseif ($fromForm && array_key_exists($column, $groups[$group])) {
+                        $groups[$group][$key] = $groups[$group][$column];
+                    }
+                    if (! array_key_exists($key, $groups[$group])) {
+                        $groups[$group][$key] = method_exists($option, 'getDefault') ? $option->getDefault() : null;
+                    }
+                } elseif (! (is_string($option) && str_starts_with($option, 'model.'))) {
+                    $groups[$group][$key] ??= $option;
+                }
             }
         }
 
         return [
-            'lat' => $coordinates[0] ?? null,
-            'lng' => $coordinates[1] ?? null,
-            'hasCoordinates' => ! is_null($coordinates[0] ?? null) && ! is_null($coordinates[1] ?? null),
-            'balloonData' => $balloonData,
-            'placemarkOptions' => $placemarkOpts,
-            'placemarkProperties' => $placemarkProps,
+            'lat' => $pair[0] ?? null,
+            'lng' => $pair[1] ?? null,
+            'hasCoordinates' => $pair !== null,
+            'balloonData' => $groups['balloon_data'],
+            'placemarkProperties' => $groups['placemark_properties'],
+            'placemarkOptions' => $groups['placemark_options'],
         ];
     }
 
+    /** @return list<Field> */
     public function getPreparedFields(): array
     {
-        $fields = [];
-        $formData = $this->getFormData();
+        return $this->previewEditors($this->getPreviewData());
+    }
 
-        foreach ($this->customBalloonFields as $field) {
-            if ($field instanceof Field) {
-                $clonedField = clone $field;
-                if (isset($formData[$field->getColumn()])) {
-                    $clonedField->setValue($formData[$field->getColumn()]);
+    /** @return list<Field> */
+    private function previewEditors(array $preview): array
+    {
+        return $this->editors([
+            'balloon_data' => $preview['balloonData'],
+            'placemark_properties' => $preview['placemarkProperties'],
+            'placemark_options' => $preview['placemarkOptions'],
+        ]);
+    }
+
+    /** @return list<Field> */
+    private function editors(array $stored): array
+    {
+        $fields = [];
+        foreach ($this->groups() as $group => $definitions) {
+            foreach ($definitions as $key => $definition) {
+                if (! $definition instanceof Field) {
+                    continue;
                 }
-                $clonedField->setColumn('balloon_' . $field->getColumn());
-                $fields[] = $clonedField;
-            }
-        }
-        foreach ($this->balloonContentFields as $key => $field) {
-            if ($field instanceof Field) {
-                $clonedField = clone $field;
-                if (isset($formData[$field->getColumn()])) {
-                    $clonedField->setValue($formData[$field->getColumn()]);
+                $field = clone $definition;
+                $column = $field->getColumn();
+                $name = $this->generateNameFrom($this->getNameDot(), $group, $column);
+                if ($field->getAttribute('multiple') || $field->isGroup()) {
+                    $name .= '[]';
                 }
-                $fields[] = $clonedField;
-            }
-        }
-        foreach ($this->placemarkOptions as $key => $option) {
-            if ($option instanceof Field) {
-                $clonedField = clone $option;
-                if (isset($formData[$key])) {
-                    $clonedField->setValue($formData[$key]);
+                $field->setParent($this)->formName($this->getFormName())->setNameAttribute($name)
+                    ->setRequestKeyPrefix($this->getRequestKeyPrefix())
+                    ->customAttributes(['data-map-group' => $group, 'data-map-key' => $key])
+                    ->iterableAttributes(max(0, substr_count($name, '$') - 1))
+                    ->fillData([$column => $stored[$group][$key] ?? null]);
+                if (! $this->editable) {
+                    $field->disabled();
                 }
-                $clonedField->setColumn('placemark_' . $option->getColumn());
-                if ($this->getData()) {
-                    $clonedField->setData($this->getData());
-                }
-                if ($this->getRequestKeyPrefix()) {
-                    $clonedField->setRequestKeyPrefix($this->getRequestKeyPrefix());
-                }
-                $fields[] = $clonedField;
-            }
-        }
-        foreach ($this->placemarkProperties as $key => $property) {
-            if ($property instanceof Field) {
-                $clonedField = clone $property;
-                if (isset($formData[$key])) {
-                    $clonedField->setValue($formData[$key]);
-                }
-                $clonedField->setColumn('property_' . $property->getColumn());
-                $fields[] = $clonedField;
+                $fields[] = $field;
             }
         }
 
         return $fields;
     }
 
-    public function save(Model $item): Model
+    private function submissionKey(): string
     {
-        $request = request();
-        $column = $this->getColumn();
-        $existingLocation = $this->dataService()->getLocationData($item, $column);
-
-        $placemarkOptions = $this->resolvePlacemarkOptionsFromRequest($request, $existingLocation);
-
-        $locationData = $this->saveService()->buildLocationFromRequest(
-            $request,
-            $this->latitudeField,
-            $this->longitudeField,
-            $this->customBalloonFields,
-            $this->balloonContentFields,
-            $placemarkOptions,
-            $this->placemarkProperties
-        );
-
-        if ($locationData === null) {
-            $item->{$column} = null;
-            if ($item->getConnection()->getSchemaBuilder()->hasColumn($item->getTable(), 'latitude')) {
-                $item->latitude = null;
-            }
-            if ($item->getConnection()->getSchemaBuilder()->hasColumn($item->getTable(), 'longitude')) {
-                $item->longitude = null;
-            }
-            return $item;
-        }
-
-        $lat = $locationData['lat'];
-        $lng = $locationData['lng'];
-        if ($item->getConnection()->getSchemaBuilder()->hasColumn($item->getTable(), 'latitude')) {
-            $item->latitude = $lat;
-        }
-        if ($item->getConnection()->getSchemaBuilder()->hasColumn($item->getTable(), 'longitude')) {
-            $item->longitude = $lng;
-        }
-
-        $item->{$column} = $locationData;
-
-        return $item;
+        return self::class.':'.$this->getRequestNameDot();
     }
 
-    private function resolvePlacemarkOptionsFromRequest($request, ?array $existingLocation): array
+    protected function resolveBeforeApply(mixed $data): mixed
     {
-        $placemarkOptions = [];
-        $allRequest = $request->all();
-        foreach ($this->placemarkOptions as $key => $option) {
-            if ($option instanceof Field) {
-                $inputName = 'placemark_' . $option->getColumn();
-                $value = null;
-                if ($option instanceof File) {
-                    $file = $this->getFileFromPreparedField($option, $inputName, $option->getColumn())
-                        ?? $this->findFileInRequest($request, $inputName, $option->getColumn());
-                    if ($file instanceof UploadedFile) {
-                        try {
-                            $value = $this->storePlacemarkFile($option, $file);
-                        } catch (\Throwable) {
-                            $value = null;
-                        }
-                    }
-                    if (empty($value)) {
-                        $value = $request->input($inputName) ?? $this->dataService()->findInRequest($allRequest, $inputName);
-                        if (empty($value) && isset($existingLocation['placemark_options'][$key])) {
-                            $value = $existingLocation['placemark_options'][$key];
-                        }
-                    }
-                } else {
-                    $value = $request->input($inputName) ?? $this->dataService()->findInRequest($allRequest, $inputName);
+        if ($this->editable && $this->hasRequestValue() && ! $this->hasOnApply()) {
+            request()->attributes->set($this->submissionKey(), $this->prepareSubmission($this->getRequestValue(), $this->originalMap($data)));
+        }
+
+        return $data;
+    }
+
+    private function prepareSubmission(mixed $value, mixed $original): array
+    {
+        if (! is_array($value)) {
+            $this->invalidMap('Передайте координаты карты.');
+        }
+        $result = $this->saveService()->location($value, $this->latitudeField, $this->longitudeField, $this->getRequestNameDot(), $this->inverted);
+        if ($result === null) {
+            return [null, []];
+        }
+        $stored = $this->dataService()->getLocationData($original, $this->getColumn()) ?? [];
+        $result += $stored;
+        $editors = [];
+        foreach ($this->groups() as $group => $definitions) {
+            if (isset($value[$group]) && ! is_array($value[$group])) {
+                $this->invalidMap('Проверьте настройки метки.');
+            }
+            foreach ($definitions as $key => $option) {
+                if (! $option instanceof Field && ! (is_string($option) && str_starts_with($option, 'model.'))) {
+                    $result[$group][$key] = $option;
                 }
-                if ($value !== null) {
-                    $placemarkOptions[$key] = is_array($value) ? ($value[0] ?? $value['0'] ?? reset($value)) : $value;
+            }
+        }
+        foreach ($this->editors($stored) as $field) {
+            if (! $field->isCanApply() || $field->getAttribute('disabled') || $field->getAttribute('readonly')) {
+                continue;
+            }
+            $column = $field->getColumn();
+            $group = $field->getAttribute('data-map-group');
+            $key = $field->getAttribute('data-map-key');
+            $old = $stored[$group][$key] ?? null;
+            if ($field instanceof File) {
+                if (! isset($value['__editor']) && ! request()->has($field->getHiddenRemainingValuesKey()) && ! request()->file($field->getRequestNameDot()) && ! $field->hasRequestValue()) {
+                    continue;
                 }
-            } elseif (! is_object($option)) {
-                $placemarkOptions[$key] = $option;
+                MapUploads::current()->prepare($field, $old);
+            } elseif (! $field->hasRequestValue() && ! isset($value['__editor'])) {
+                continue;
+            }
+            if ($field instanceof Json) {
+                $this->prepareJson($field, $old);
+            }
+            $row = $field->beforeApply([$column => $old]);
+            $editors[] = [$field, $row, $group, $key];
+        }
+
+        return [$result, $editors];
+    }
+
+    private function prepareJson(Json $json, mixed $original): void
+    {
+        $raw = $json->getRequestValue() ?: [];
+        if (! is_array($raw)) {
+            $this->invalidMap('Проверьте вложенные данные карты.');
+        }
+        $rows = $json->isObjectMode() ? [$raw] : $raw;
+        $children = [];
+        foreach ($json->getFields() as $prototype) {
+            $child = clone $prototype;
+            $children[] = $child;
+            if (! $child instanceof Field || $child->hasOnApply()) {
+                continue;
+            }
+            if ($child instanceof File || $child instanceof Json) {
+                $prepared = [];
+                foreach ($rows as $index => $row) {
+                    if (! is_array($row)) {
+                        $this->invalidMap('Проверьте строку вложенного поля.');
+                    }
+                    $path = $json->getRequestNameDot().($json->isObjectMode() ? '' : '.'.$index).'.'.$child->getColumn();
+                    $old = data_get($original, ($json->isObjectMode() ? '' : $index.'.').$child->getColumn());
+                    $editor = (clone $child)->setNameAttribute($this->getDotNestedToName($path))->setRequestKeyPrefix(null)->fill($old);
+                    if ($editor instanceof File) {
+                        MapUploads::current()->prepare($editor, $old);
+                    } else {
+                        $this->prepareJson($editor, $old);
+                    }
+                    $prepared[$path] = $editor;
+                }
+                $child->onApply(static fn (array $row, mixed $value, Field $field): array => $prepared[$field->getRequestNameDot()]->apply(static fn (array $data): array => $data, $row));
+            } elseif ($child->resolveOnApply() === null && ! $child->getApplyClass()) {
+                // Json filters "0" from the row passed to its default callback.
+                $child->onApply(static fn (array $row, mixed $v, Field $field): array => data_set($row, $field->getColumn(), $v === false ? null : $v));
+            }
+        }
+        $json->resetPreparedFields()->fields($children);
+    }
+
+    private function submittedMap(mixed $value, mixed $original, mixed $item): ?array
+    {
+        $attributes = request()->attributes;
+        $keyName = $this->submissionKey();
+        [$result, $editors] = $attributes->get($keyName) ?? $this->prepareSubmission($value, $original);
+        $attributes->remove($keyName);
+        $after = [];
+        foreach ($editors as [$field, $row, $group, $key]) {
+            $column = $field->getColumn();
+            $values = $field->apply(static fn (array $data, mixed $v): array => data_set($data, $column, $v === false ? null : $v), $row);
+            $result[$group][$key] = data_get($values, $column);
+            $after[] = [$field, $values];
+        }
+        $attributes->set($keyName.':after', $after);
+        if ($item instanceof Model && $this->mirror) {
+            $columns = ['latitude', 'longitude'];
+            if (array_diff($columns, array_keys($item->getAttributes())) === [] || $item->getConnection()->getSchemaBuilder()->hasColumns($item->getTable(), $columns)) {
+                $item->latitude = $result['lat'] ?? null;
+                $item->longitude = $result['lng'] ?? null;
             }
         }
 
-        return $placemarkOptions;
+        return $result;
+    }
+
+    protected function resolveAfterApply(mixed $data): mixed
+    {
+        MapUploads::current()->finish();
+        $key = $this->submissionKey().':after';
+        $after = request()->attributes->get($key, []);
+        request()->attributes->remove($key);
+        foreach ($after as [$field, $values]) {
+            $field->afterApply($values);
+        }
+
+        return $data;
+    }
+
+    protected function resolveAfterDestroy(mixed $data): mixed
+    {
+        foreach ($this->getPreparedFields() as $field) {
+            if ($field instanceof File) {
+                $field->disableDeleteFiles();
+            }
+            $field->afterDestroy([$field->getColumn() => $field->toValue()]);
+        }
+
+        return $data;
     }
 
     protected function dataService(): YandexMapDataService
@@ -374,150 +494,72 @@ class YandexMap extends Field
 
     protected function resolvePreview(): Renderable|string
     {
-        $previewData = $this->getPreviewData();
-        $value = $this->getValue();
-        $itemId = $value instanceof Model ? $value->id : ($value['id'] ?? null);
-
-        if ($this->showMiniMapOnIndex && $previewData['hasCoordinates']) {
-            return view($this->indexView, [
-                'lat' => $previewData['lat'],
-                'lng' => $previewData['lng'],
-                'balloonData' => $previewData['balloonData'],
-                'label' => $this->getLabel(),
-                'editable' => false,
-                'showMiniMap' => true,
-                'miniMapHeight' => $this->miniMapHeight,
-                'miniMapWidth' => $this->miniMapWidth,
-                'itemId' => $itemId,
-                'coordinates' => $this->coordinates,
-                'zoom' => $this->zoom,
-                'apiKey' => $this->getApiKey(),
-                'placemarkOptions' => $this->dataService()->resolvePlacemarkOptionsForMap($previewData['placemarkOptions']),
-                'placemarkProperties' => $previewData['placemarkProperties'],
-                'indexDisplayFields' => $this->indexDisplayFields,
-                'indexShowAddressCopy' => $this->indexShowAddressCopy,
-                'showCoordinates' => $this->showCoordinates,
-            ])->render();
-        }
-
-        if (! $previewData['hasCoordinates']) {
-            if (! empty($this->indexDisplayFields) && $this->dataService()->hasAnyDisplayData($previewData['balloonData'], $this->indexDisplayFields)) {
-                return view($this->indexView, [
-                    'lat' => null,
-                    'lng' => null,
-                    'balloonData' => $previewData['balloonData'],
-                    'indexDisplayFields' => $this->indexDisplayFields,
-                    'indexShowAddressCopy' => $this->indexShowAddressCopy,
-                    'showMiniMap' => false,
-                    'itemId' => $itemId,
-                ])->render();
+        $preview = $this->getPreviewData();
+        $balloon = $preview['balloonData'];
+        $display = [];
+        foreach ($this->indexDisplayFields as $key) {
+            $value = $balloon[$key] ?? null;
+            if (filled($value)) {
+                $display[$key] = $this->dataService()->display($value);
             }
-            return '<span class="text-gray-400 text-sm">Не указано</span>';
         }
 
         return view($this->indexView, [
-            'lat' => $previewData['lat'],
-            'lng' => $previewData['lng'],
-            'balloonData' => $previewData['balloonData'],
-            'indexDisplayFields' => $this->indexDisplayFields,
-            'indexShowAddressCopy' => $this->indexShowAddressCopy,
-            'showMiniMap' => false,
-            'itemId' => $itemId,
+            'title' => $this->dataService()->display($balloon['title'] ?? $balloon['name'] ?? ''),
+            'display' => $display,
+            'copy' => $this->indexShowAddressCopy,
             'showCoordinates' => $this->showCoordinates,
+            'hasCoordinates' => $preview['hasCoordinates'],
+            'lat' => $preview['lat'],
+            'lng' => $preview['lng'],
+            'options' => $this->showMiniMapOnIndex && $preview['hasCoordinates'] ? $this->markerOptions($preview, true) : null,
+            'mapHeight' => $this->miniMapHeight,
+            'mapWidth' => $this->miniMapWidth,
         ])->render();
+    }
+
+    private function markerOptions(array $preview, bool $previewOnly = false): array
+    {
+        $options = $preview['placemarkOptions'];
+        $image = $this->placemarkOptions['iconImageHref'] ?? null;
+        $path = $options['iconImageHref'] ?? null;
+        if ($image instanceof File && filled($path)) {
+            $options['iconImageHref'] = $image->getStorageUrl((string) (is_array($path) ? reset($path) : $path));
+        }
+
+        return [
+            'key' => $this->getApiKey(),
+            'zoom' => $this->zoom,
+            'center' => $this->coordinates,
+            'editable' => ! $previewOnly && $this->editable,
+            'pair' => $preview['hasCoordinates'] ? [$preview['lat'], $preview['lng']] : null,
+            'balloon_data' => $preview['balloonData'],
+            'placemark_properties' => $preview['placemarkProperties'],
+            'placemark_options' => $options,
+        ];
     }
 
     protected function viewData(): array
     {
         $previewData = $this->getPreviewData();
+        $value = $this->toValue(false);
+        $old = is_array($value) && ($this->isOldValue() || isset($value['__editor']));
+        $lat = $old ? ($value[$this->latitudeField] ?? null) : $previewData['lat'];
+        $lng = $old ? ($value[$this->longitudeField] ?? null) : $previewData['lng'];
+
         return [
             ...parent::viewData(),
-            'coordinates' => $this->coordinates,
-            'zoom' => $this->zoom,
+            ...$this->mapInputData(),
+            'options' => $this->markerOptions($previewData),
             'mapHeight' => $this->mapHeight,
             'mapWidth' => $this->mapWidth,
             'editable' => $this->editable,
-            'apiKey' => $this->getApiKey(),
             'showCoordinates' => $this->showCoordinates,
-            'currentLat' => $previewData['lat'],
-            'currentLng' => $previewData['lng'],
-            'hasCoordinates' => $previewData['hasCoordinates'],
-            'hint' => $this->getHint(),
+            'currentLat' => is_scalar($lat) ? $lat : null,
+            'currentLng' => is_scalar($lng) ? $lng : null,
             'latitudeField' => $this->latitudeField,
             'longitudeField' => $this->longitudeField,
-            'balloonData' => $previewData['balloonData'],
-            'balloonContentFields' => $this->balloonContentFields,
-            'customBalloonFields' => $this->customBalloonFields,
-            'placemarkProperties' => $previewData['placemarkProperties'],
-            'placemarkOptions' => $this->dataService()->resolvePlacemarkOptionsForMap($previewData['placemarkOptions']),
-            'preparedFields' => $this->getPreparedFields(),
+            'preparedFields' => $this->previewEditors($previewData),
         ];
-    }
-
-    protected function getApiKey(): string
-    {
-        return config('moonshine_yandex_maps.api_key', config('services.yandex.maps_api_key', ''));
-    }
-
-    private function getFileFromPreparedField(File $option, string $inputName, string $fieldName): ?UploadedFile
-    {
-        foreach ($this->getPreparedFields() as $field) {
-            if ($field instanceof File && $field->getColumn() === $inputName) {
-                $fv = $field->getRequestValue();
-                return $fv instanceof UploadedFile ? $fv : null;
-            }
-        }
-        return null;
-    }
-
-    private function findFileInRequest($request, string $inputName, string $fieldName): ?UploadedFile
-    {
-        foreach ([$inputName, 'placemark_' . $fieldName, $fieldName] as $key) {
-            $file = $request->file($key);
-            if ($file instanceof UploadedFile) {
-                return $file;
-            }
-        }
-        foreach ($request->allFiles() as $key => $value) {
-            if ($value instanceof UploadedFile && (str_contains((string) $key, 'iconImageHref') || str_contains((string) $key, $fieldName))) {
-                return $value;
-            }
-            if (is_array($value)) {
-                $found = $this->findFileRecursive($value);
-                if ($found) {
-                    return $found;
-                }
-            }
-        }
-        return null;
-    }
-
-    private function findFileRecursive(mixed $data): ?UploadedFile
-    {
-        if ($data instanceof UploadedFile) {
-            return $data;
-        }
-        if (is_array($data)) {
-            foreach ($data as $v) {
-                $found = $this->findFileRecursive($v);
-                if ($found) {
-                    return $found;
-                }
-            }
-        }
-        return null;
-    }
-
-    private function storePlacemarkFile(File $field, UploadedFile $file): string
-    {
-        $extension = $file->extension();
-        if (! empty($field->getAllowedExtensions()) && ! $field->isAllowedExtension($extension)) {
-            throw new \InvalidArgumentException("Extension {$extension} not allowed");
-        }
-        $result = $file->store($field->getDir(), $field->getOptions());
-        if (! $result) {
-            throw new \RuntimeException('Failed to store file');
-        }
-        return $result;
     }
 }
